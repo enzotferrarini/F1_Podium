@@ -5,7 +5,6 @@ This project analyzes how strongly qualifying position affects the probability o
 The repo includes:
 
 - the source notebook in [`F1_podium_project_.Rmd`](F1_podium_project_.Rmd)
-- a rendered report in [`F1_podium_project_.html`](F1_podium_project_.html)
 - the flat dataset in [`f1_circuit_aware_data_2006_2024.csv`](f1_circuit_aware_data_2006_2024.csv)
 
 The analysis focuses on:
@@ -25,7 +24,6 @@ The analysis focuses on:
 ## Files
 
 - `F1_podium_project_.Rmd`: main analysis notebook
-- `F1_podium_project_.html`: rendered report output
 - `f1_circuit_aware_data_2006_2024.csv`: flat race-results dataset used by the notebook
 - `images/`: README preview charts exported from the notebook logic
 - `scripts/export_readme_charts.R`: script that regenerates the README chart images
@@ -65,4 +63,5 @@ source("scripts/export_readme_charts.R")
 
 - The working year range is set inside `F1_podium_project_.Rmd`.
 - Cached API responses are stored in `f1_cache/`, which is ignored in git.
-- GitHub does not render the HTML report inline, so the README images are the fastest preview of the finished work.
+- Rendered HTML output is kept local and ignored in git.
+- The README images are the fastest preview of the finished work on GitHub.
