@@ -1,0 +1,265 @@
+---
+title: "F1: Where Qualifying Matters Most"
+author: "Enzo Turibio Ferrarini"
+date: "2026-03-17"
+output: html_document
+---
+
+```{r setup, message=FALSE, warning=FALSE}
+library(f1dataR)
+library(tidyverse)
+library(scales)
+
+options(f1dataR.cache = "f1_cache")
+dir.create("f1_cache", showWarnings = FALSE)
+
+theme_set(theme_minimal())
+```
+
+## Project goal
+
+Estimate how strongly starting grid position affects the probability of a podium finish, show how that relationship changes by circuit, and test whether qualifying importance increased or decreased across the V8 and Hybrid eras. This is framed as a descriptive F1 analysis rather than a pure prediction exercise: if a driver starts in a given grid slot at a given track, how often does that turn into a podium historically?
+
+The raw 2006-2024 data includes a few seasons with 22-24 starters. To keep years comparable and align the visuals with the modern 20-car grid, this notebook standardizes the analysis to starting positions 1-20. For full-calendar rankings, only circuits with at least ten races in the sample are compared. The showcase curve section then focuses on six representative circuits: Monaco, Hungaroring, Monza, Spa, Suzuka, and Interlagos.
+
+Those six were chosen on purpose rather than at random. They give a more readable portfolio comparison than faceting every venue at once, and they cover distinct F1 track archetypes: Monaco and Hungaroring as track-position circuits, Monza and Spa as higher-speed tracks, Suzuka as a technically demanding circuit where qualifying still matters sharply, and Interlagos as a more variable all-rounder.
+
+```{r data_pull, message=FALSE, warning=FALSE}
+years <- 2006:2024
+start_year <- min(years)
+end_year <- max(years)
+data_file <- sprintf("f1_circuit_aware_data_%s_%s.csv", start_year, end_year)
+
+get_season_with_circuits <- function(season_year) {
+  schedule_tbl <- load_schedule(season = season_year) %>%
+    transmute(
+      season = as.integer(season),
+      round = as.integer(round),
+      circuit_id
+    )
+
+  map_dfr(seq_len(nrow(schedule_tbl)), function(round_number) {
+    load_results(season = season_year, round = round_number) %>%
+      transmute(
+        season = as.integer(season_year),
+        round = as.integer(round_number),
+        driver_id,
+        constructor_id,
+        grid = as.integer(grid),
+        position = suppressWarnings(as.integer(position)),
+      )
+  }) %>%
+    left_join(schedule_tbl, by = c("season", "round"))
+}
+
+if (file.exists(data_file)) {
+  race_results <- read_csv(data_file, show_col_types = FALSE)
+} else {
+  race_results <- map_dfr(years, get_season_with_circuits)
+  write_csv(race_results, data_file)
+}
+```
+
+```{r cleaning}
+analysis_data <- race_results %>%
+  filter(grid > 0, grid <= 20, !is.na(position)) %>%
+  mutate(
+    is_podium = if_else(position <= 3, 1L, 0L),
+    era = if_else(season >= 2014, "Hybrid era (2014-2024)", "V8 era (2006-2013)"),
+    era = factor(era, levels = c("V8 era (2006-2013)", "Hybrid era (2014-2024)")),
+    circuit_id = forcats::fct_infreq(factor(circuit_id))
+  )
+
+eligible_circuits <- analysis_data %>%
+  count(circuit_id, season, round, name = "starters") %>%
+  count(circuit_id, name = "races") %>%
+  filter(races >= 10)
+
+showcase_circuits <- c("monaco", "monza", "hungaroring", "spa", "suzuka", "interlagos")
+
+showcase_data <- analysis_data %>%
+  filter(circuit_id %in% showcase_circuits) %>%
+  mutate(circuit_id = factor(circuit_id, levels = showcase_circuits))
+```
+
+## Quick sense check
+
+```{r observed_rates}
+observed_grid_rates <- analysis_data %>%
+  group_by(grid) %>%
+  summarise(
+    races = n(),
+    podium_rate = mean(is_podium),
+    .groups = "drop"
+  )
+
+observed_grid_rates %>%
+  ggplot(aes(grid, podium_rate)) +
+  annotate("rect", xmin = 0.5, xmax = 5.5, ymin = 0, ymax = 1,
+           fill = "#E10600", alpha = 0.05) +
+  geom_area(fill = "#E10600", alpha = 0.12) +
+  geom_line(linewidth = 1.2, color = "#111111") +
+  geom_point(size = 2.8, color = "#E10600") +
+  geom_point(size = 1.2, color = "white") +
+  scale_x_continuous(breaks = 1:20) +
+  scale_y_continuous(labels = percent_format(), limits = c(0, 0.85)) +
+  labs(
+    title = "Observed podium rate by starting position",
+    subtitle = "The podium curve falls off sharply once you move beyond the front few grid slots",
+    x = "Grid position",
+    y = "Observed podium rate"
+  ) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.subtitle = element_text(color = "grey35"),
+    panel.grid.minor.x = element_blank()
+  )
+```
+
+## Has qualifying importance changed by era?
+
+This is the historical extension of the main question. Instead of comparing tracks, it compares the full V8 era from 2006-2013 against the Hybrid era from 2014-2024.
+
+```{r era_comparison}
+era_model <- glm(
+  is_podium ~ splines::ns(grid, df = 3) * era,
+  data = analysis_data,
+  family = binomial()
+)
+
+era_curve_data <- crossing(
+  grid = 1:20,
+  era = levels(analysis_data$era)
+) %>%
+  mutate(
+    era = factor(era, levels = levels(analysis_data$era)),
+    prob = predict(era_model, newdata = ., type = "response")
+  )
+
+era_curve_data %>%
+  ggplot(aes(grid, prob, color = era, linetype = era)) +
+  geom_line(linewidth = 1.3) +
+  scale_x_continuous(breaks = c(1, 5, 10, 15, 20)) +
+  scale_y_continuous(labels = percent_format(), limits = c(0, 1)) +
+  scale_color_manual(values = c(
+    "V8 era (2006-2013)" = "#4D4D4D",
+    "Hybrid era (2014-2024)" = "#E10600"
+  )) +
+  scale_linetype_manual(values = c(
+    "V8 era (2006-2013)" = "dashed",
+    "Hybrid era (2014-2024)" = "solid"
+  )) +
+  labs(
+    title = "Has qualifying importance changed across eras?",
+    subtitle = "Hybrid-era curves are slightly steeper at the front, but the overall pattern is stable",
+    x = "Starting grid position",
+    y = "Estimated podium probability",
+    color = NULL,
+    linetype = NULL
+  ) +
+  theme(legend.position = "bottom")
+```
+
+## All-circuit context
+
+This ranking keeps the full circuit set in view, but only for venues with at least ten races in the 2006-2024 sample. That avoids overreacting to one-off and short-run tracks while still showing where qualifying historically mattered most.
+
+```{r all_circuit_context}
+qualifying_sensitivity <- analysis_data %>%
+  semi_join(eligible_circuits, by = "circuit_id") %>%
+  filter(grid %in% c(1, 5)) %>%
+  group_by(circuit_id, grid) %>%
+  summarise(
+    podium_rate = mean(is_podium),
+    .groups = "drop"
+  ) %>%
+  select(circuit_id, grid, podium_rate) %>%
+  pivot_wider(names_from = grid, values_from = podium_rate, names_prefix = "grid_") %>%
+  mutate(
+    drop_from_pole_to_p5 = grid_1 - grid_5,
+    circuit_id = forcats::fct_reorder(circuit_id, drop_from_pole_to_p5)
+  )
+
+ranking_plot_data <- bind_rows(
+  qualifying_sensitivity %>%
+    slice_max(drop_from_pole_to_p5, n = 8) %>%
+    mutate(group = "Most qualifying-sensitive"),
+  qualifying_sensitivity %>%
+    slice_min(drop_from_pole_to_p5, n = 8) %>%
+    mutate(group = "Most forgiving")
+) %>%
+  mutate(
+    group = factor(group, levels = c("Most qualifying-sensitive", "Most forgiving"))
+  )
+
+ranking_plot_data %>%
+  ggplot(aes(drop_from_pole_to_p5, circuit_id, fill = group)) +
+  geom_col(width = 0.75, show.legend = FALSE) +
+  facet_wrap(~ group, scales = "free_y") +
+  scale_x_continuous(labels = percent_format()) +
+  scale_fill_manual(values = c(
+    "Most qualifying-sensitive" = "#E10600",
+    "Most forgiving" = "#4D4D4D"
+  )) +
+  labs(
+    title = "Which circuits punish a poor grid slot the most?",
+    subtitle = "Observed drop in podium rate from pole to P5 (circuits with at least 10 races) - 2006-2024",
+    x = "Drop in podium rate",
+    y = NULL
+  ) +
+  theme(
+    strip.text = element_text(face = "bold")
+  )
+```
+
+## Circuit-specific probability curves
+
+These curves answer a simple descriptive question: across recent F1 history, how does a driver's podium chance change with starting position at different tracks?
+
+```{r circuit_model}
+curve_plot_data <- showcase_data %>%
+  group_by(circuit_id, grid) %>%
+  summarise(
+    prob = mean(is_podium),
+    .groups = "drop"
+) %>%
+  mutate(
+    circuit_id = factor(circuit_id, levels = levels(showcase_data$circuit_id))
+  )
+
+track_colors <- c(
+  monaco = "#F8766D",
+  monza = "#B79F00",
+  hungaroring = "#00BFC4",
+  spa = "#619CFF",
+  suzuka = "#00BA38",
+  interlagos = "#F564E3"
+)
+
+curve_plot_data %>%
+  ggplot(aes(grid, prob, color = circuit_id)) +
+  geom_line(linewidth = 1.3, show.legend = TRUE) +
+  geom_point(size = 1.8, show.legend = FALSE) +
+  facet_wrap(~ circuit_id, ncol = 3) +
+  scale_color_manual(values = track_colors) +
+  scale_x_continuous(breaks = c(1, 5, 10, 15, 20)) +
+  scale_y_continuous(labels = percent_format(), limits = c(0, 1)) +
+  labs(
+    title = "How track style changes podium odds",
+    subtitle = "Observed podium probability by starting position (2006-2024)",
+    x = "Starting grid position",
+    y = "Observed podium probability",
+    color = "Circuit"
+  ) +
+  theme(
+    legend.position = "none",
+    strip.text = element_text(face = "bold"),
+    panel.grid.minor = element_line(color = "grey90")
+  )
+```
+
+## Interpretation
+
+The curves do not decay at the same rate across tracks. Monaco, Hungaroring, and Suzuka punish poor qualifying position more harshly because overtaking is constrained and track position matters more, while Spa and Interlagos are relatively more forgiving because race pace variation, safety cars, tyre offsets, weather, and overtaking opportunities leave more room to recover.
+
+The era split adds a second layer: qualifying has not changed beyond recognition, but the front of the grid looks slightly more decisive in the hybrid era.
